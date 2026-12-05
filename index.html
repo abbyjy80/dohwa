@@ -675,7 +675,10 @@ a{color:var(--color-accent-700)}a:hover{color:var(--color-accent-800)}
                     </div>
                   </sc-if>
                   <sc-if value="{{ x.issued }}" hint-placeholder-val="{{ false }}">
-                    <span onClick="{{ x.open }}" style="flex:none;display:flex;align-items:center;gap:2px;font-size:13px;color:var(--color-accent-700);cursor:pointer">발행함<i class="icon-chevron-right" style="font-size:16px;color:var(--color-neutral-500)"></i></span>
+                    <div style="flex:none;display:flex;gap:6px">
+                      <button class="btn btn-secondary" onClick="{{ x.open }}" style="min-height:38px;font-size:13px;color:var(--color-neutral-700)">고치기</button>
+                      <button class="btn btn-secondary" onClick="{{ x.view }}" disabled="{{ x.viewBusy }}" style="min-height:38px;font-size:13px">{{ x.viewLabel }}</button>
+                    </div>
                   </sc-if>
                 </div>
               </sc-for>
@@ -1691,6 +1694,7 @@ class Component extends DCLogic {
     rcBusy: false,
     rcErr: '',
     rcImg: null,
+    rcView: '',
     stampSt: '',
   };
 
@@ -2045,7 +2049,7 @@ class Component extends DCLogic {
         else history.pushState({ dohwa: screen }, '');
       } catch (e) {}
     }
-    this.setState({ screen, imgView: null, carIdx: 0, ...(extra || {}) });
+    this.setState({ screen, imgView: null, carIdx: 0, rcImg: null, ...(extra || {}) });
     const el = this.scRef.current;
     if (el) el.scrollTop = 0;
   }
@@ -2382,17 +2386,36 @@ class Component extends DCLogic {
                   ? LOGIN_ERR.locked
                   : '구글시트에 저장하지 못했습니다. 인터넷 연결을 확인하세요';
     }
+    if (!(await this.showReceipt({ to, rdate: rc.rdate, rows }, 'areceipt', { rcErr: err, rcView: '' })))
+      this.setState({ rcBusy: false, rcErr: (err ? err + '. ' : '') + '영수증 이미지를 만들지 못했습니다' });
+  }
+  // 발행한 영수증 보기: 저장하지 않고, 구글시트에 저장된 내용으로 이미지만 다시 그려 띄운다
+  async viewReceipt(x) {
+    const r = x.receipt;
+    if (!r || this.state.rcBusy) return;
+    this.setState({ rcBusy: x.row });
+    const rdate = /^\d{4}-\d{2}-\d{2}$/.test(r.rdate) ? r.rdate : x.date.slice(0, 10);
+    const note = (r.savedAt ? r.savedAt + '에 ' : '') + '발행한 영수증입니다.';
+    if (!(await this.showReceipt({ to: r.to, rdate, rows: r.rows }, 'areceipts', { rcErr: '', rcView: note }))) {
+      this.setState({ rcBusy: false });
+      this.toast('영수증 이미지를 만들지 못했습니다');
+    }
+  }
+  // 영수증 이미지를 그려 미리보기에 띄운다. r = { to, rdate:'2026-11-02', rows:[{name, amount}] }, at = 띄울 화면. 그리지 못하면 false
+  async showReceipt(r, at, patch) {
     try {
       await this.loadStamp();
-      const blob = await drawReceipt({ to, rdate: rc.rdate, rows }, this.stampCv);
-      if (this.state.role !== 'admin') return;
+      const blob = await drawReceipt(r, this.stampCv);
+      if (this.state.role !== 'admin') return true; // 그사이 로그아웃함
+      if (this.state.screen !== at) return this.setState({ rcBusy: false }), true; // 그사이 다른 화면으로 감
       if (this.rcUrl) URL.revokeObjectURL(this.rcUrl);
       this.rcUrl = URL.createObjectURL(blob);
-      const fname = '영수증_' + to.replace(/[\\/:*?"<>|\s]+/g, '') + '_' + rc.rdate.replace(/-/g, '') + '.png';
+      const fname = '영수증_' + r.to.replace(/[\\/:*?"<>|\s]+/g, '') + '_' + r.rdate.replace(/-/g, '') + '.png';
       this.rcFile = new File([blob], fname, { type: 'image/png' });
-      this.setState({ rcBusy: false, rcErr: err, rcImg: this.rcUrl });
+      this.setState({ ...patch, rcBusy: false, rcImg: this.rcUrl });
+      return true;
     } catch (e) {
-      this.setState({ rcBusy: false, rcErr: (err ? err + '. ' : '') + '영수증 이미지를 만들지 못했습니다' });
+      return false;
     }
   }
   // 공유: 폰의 공유 창(카카오톡 등)에 이미지를 넘긴다. 파일 공유가 안 되는 브라우저는 내려받기
@@ -3008,18 +3031,21 @@ class Component extends DCLogic {
       isAReceipts: s.screen === 'areceipts',
       otherNote:
         isA && s.payAll && s.others === null ? '구글시트 Apps Script를 새 버전으로 배포하면 목록이 나옵니다.' : '',
-      // 영수증을 만들 입금(건너뛰지 않은 것): 아직 안 만든 건은 '건너뛰기'·'만들기', 만든 건은 '발행함'
+      // 영수증을 만들 입금(건너뛰지 않은 것): 아직 안 만든 건은 '건너뛰기'·'만들기', 만든 건은 '고치기'·'보기'
       otherRows: (s.others || [])
         .filter(x => !x.skipped)
         .map(x => ({
           name: x.name || '(이름 없음)',
           amount: fmt(x.amount) + '원',
-          sub: x.date.slice(5).replace('-', '.') + ' 입금' + (x.receipt ? ' · ' + x.receipt.to + ' 귀하' : ''),
+          sub: x.date.slice(5).replace('-', '.') + ' 입금' + (x.receipt ? ' · 발행함 · ' + x.receipt.to + ' 귀하' : ''),
           pending: !x.receipt,
           issued: !!x.receipt,
           busy: s.otherBusy === x.row,
           open: () => this.openReceipt(x),
           skip: () => this.skipOther(x, true),
+          view: () => this.viewReceipt(x),
+          viewBusy: !!s.rcBusy,
+          viewLabel: s.rcBusy === x.row ? '여는 중…' : '보기',
         })),
       noOthers: !s.others
         ? ''
@@ -3083,10 +3109,11 @@ class Component extends DCLogic {
       rcBusy: s.rcBusy,
       rcMake: () => this.makeReceipt(),
       rcMakeLabel: s.rcBusy ? '만드는 중…' : '저장하고 영수증 만들기',
-      rcPreview: !!s.rcImg && s.screen === 'areceipt',
+      // 미리보기: 만들기 화면(저장 결과) 또는 목록의 '보기'(저장된 내용을 다시 그림, rcView)
+      rcPreview: !!s.rcImg && (s.screen === 'areceipt' || s.screen === 'areceipts'),
       rcImg: s.rcImg || '',
-      rcSaved: s.rcErr || "구글시트 '영수증' 시트에 저장했습니다.",
-      rcSavedColor: s.rcErr ? 'var(--color-accent-2-700)' : 'var(--color-neutral-700)',
+      rcSaved: s.rcView || s.rcErr || "구글시트 '영수증' 시트에 저장했습니다.",
+      rcSavedColor: s.rcErr && !s.rcView ? 'var(--color-accent-2-700)' : 'var(--color-neutral-700)',
       rcClose: () => this.setState({ rcImg: null }),
       rcShare: () => this.shareReceipt(),
       rcDownload: () => this.downloadReceipt(),
@@ -3327,6 +3354,7 @@ class Component extends DCLogic {
           rcBusy: false,
           rcErr: '',
           rcImg: null,
+          rcView: '',
           stampSt: '',
           lMode: 'tenant',
           lPw: '',
